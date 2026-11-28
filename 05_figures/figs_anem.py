@@ -10,15 +10,27 @@ SHP = os.environ["ST_SHP"]; RES = os.environ["ST_RES"]; NUMF = os.environ["ST_NU
 _NUM = json.load(open(NUMF, encoding="utf-8")); NV = lambda k: _NUM[k]
 NFC = lambda s: unicodedata.normalize("NFC", str(s))
 plt.rcParams.update({"font.family": "Arial", "font.size": 9})
-# Figure 1 — screening flags vs haemoglobin below threshold, national, by sex (G09)
+import statsmodels.api as sm
 G9 = pd.read_csv(os.environ.get("ST_G09", "04_분석/ANEM/gate/tables/G09_judgement_composition.csv"), encoding="utf-8-sig"); G9 = G9[G9.sido == "계"].sort_values("year")
-fig, ax = plt.subplots(1, 2, figsize=(7.2, 3.2))
+def wilson(k, n, z=1.959964):
+    p = k / n; d = 1 + z * z / n; c = (p + z * z / (2 * n)) / d; h = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return 100 * (c - h), 100 * (c + h)
+def apc(k, n, yr):
+    X = sm.add_constant(np.asarray(yr, float) - 2011); m = sm.GLM(np.asarray(k, float), X, family=sm.families.Poisson(), offset=np.log(np.asarray(n, float))).fit(scale="X2")
+    b, se = m.params[1], m.bse[1]; return 100 * (np.exp(b) - 1), 100 * (np.exp(b - 1.959964 * se) - 1), 100 * (np.exp(b + 1.959964 * se) - 1), m.pvalues[1]
+fig, ax = plt.subplots(1, 2, figsize=(7.2, 3.4)); TR = []
 for sex, c, lab in (("남자", "#2471a3", "Men"), ("여자", "#c0392b", "Women")):
-    d = G9[G9.sex == sex]
-    ax[0].plot(d.year, 100 * d.flagged / d.hb_measured, "-o", color=c, ms=3.5, label=f"{lab}, flagged")
-    ax[0].plot(d.year, d.below_pct, "--", color=c, lw=1.2, label=f"{lab}, below threshold")
-    ax[1].plot(d.year, d.ratio_flag_to_below, "-o", color=c, ms=3.5, label=lab)
-ax[0].set_ylabel("Attendees (%)"); ax[0].legend(frameon=False, fontsize=7); ax[1].axhline(1, color="k", lw=0.7, ls=":")
+    d = G9[G9.sex == sex]; y = d.year.values
+    lo, hi = wilson(d.flagged.values, d.hb_measured.values); ax[0].fill_between(y, lo, hi, color=c, alpha=0.25, lw=0)
+    ax[0].plot(y, 100 * d.flagged / d.hb_measured, "-o", color=c, ms=3.5, label=f"{lab}, flagged")
+    lo2, hi2 = wilson(d.below_threshold.values, d.hb_measured.values); ax[0].fill_between(y, lo2, hi2, color=c, alpha=0.12, lw=0)
+    ax[0].plot(y, d.below_pct, "--", color=c, lw=1.2, label=f"{lab}, below threshold")
+    r = d.flagged.values / d.below_threshold.values; se = np.sqrt(1 / d.flagged.values + 1 / d.below_threshold.values)
+    ax[1].fill_between(y, r * np.exp(-1.959964 * se), r * np.exp(1.959964 * se), color=c, alpha=0.25, lw=0)
+    ax[1].plot(y, r, "-o", color=c, ms=3.5, label=lab)
+    a_, l_, h_, p_ = apc(d.flagged.values, d.hb_measured.values, y); TR.append(f"{lab}: APC {a_:.1f}% (95% CI {l_:.1f} to {h_:.1f}), P for trend {'<0.001' if p_ < 0.001 else f'{p_:.3f}'}")
+ax[0].set_ylim(0.6, None); ax[0].text(0.02, 0.02, "Flagged, 2011–2024\n" + "\n".join(TR), transform=ax[0].transAxes, fontsize=6.3, va="bottom", ha="left", bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#999999", lw=0.5))
+ax[0].set_ylabel("Attendees (%)"); ax[0].legend(frameon=False, fontsize=6.5, loc="upper right"); ax[1].axhline(1, color="k", lw=0.7, ls=":")
 ax[1].set_ylabel("Flagged / below threshold"); ax[1].legend(frameon=False, fontsize=8)
 for a, l in zip(ax, "AB"):
     a.set_xlabel("Year"); a.set_xticks(range(2011, 2025, 2)); a.text(-0.16, 1.02, l, transform=a.transAxes, fontsize=12, fontweight="bold", va="bottom")
@@ -26,6 +38,7 @@ plt.tight_layout(); os.makedirs(FIGOUT, exist_ok=True)
 for ext, dpi in (("tif", 600), ("png", 200)):
     fig.savefig(os.path.join(FIGOUT, f"Figure1.{ext}"), dpi=dpi, pil_kwargs={"compression": "tiff_lzw"} if ext == "tif" else None)
 plt.close(fig)
+json.dump(TR, open(os.path.join(FIGOUT, "Figure1_trend.json"), "w"))
 G = gpd.read_file(SHP); G["region"] = G["region"].map(NFC)
 if G.crs is None: G = G.set_crs(5179, allow_override=True)
 R = pd.read_csv(os.path.join(RES, "S6_spatial_RR.csv")); R["fbd_region"] = R.fbd_region.map(NFC)
